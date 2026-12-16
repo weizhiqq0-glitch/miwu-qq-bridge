@@ -120,7 +120,7 @@ async function getAccessToken(env) {
   throw new Error("getAppAccessToken failed");
 }
 
-async function sendC2C(env, openid, content, msgId) {
+async function sendMessage(env, kind, targetId, content, msgId) {
   const token = await getAccessToken(env);
   const apiBase = (env.QQ_API_BASE || DEFAULT_API_BASE).replace(/\/$/, "");
   const body = { content, msg_type: 0 };
@@ -136,7 +136,8 @@ async function sendC2C(env, openid, content, msgId) {
     body.msg_id = msgId;
     body.msg_seq = seq;
   }
-  const resp = await fetch(`${apiBase}/v2/users/${encodeURIComponent(openid)}/messages`, {
+  const path = kind === "group" ? `/v2/groups/${encodeURIComponent(targetId)}/messages` : `/v2/users/${encodeURIComponent(targetId)}/messages`;
+  const resp = await fetch(`${apiBase}${path}`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -153,7 +154,7 @@ async function sendC2C(env, openid, content, msgId) {
   if (env.DB) {
     await env.DB.prepare(
       "INSERT INTO replies (openid, content, msg_id, sent_id, created_at) VALUES (?, ?, ?, ?, ?)"
-    ).bind(openid, content, msgId || null, sentId, new Date().toISOString()).run();
+    ).bind(kind === "group" ? `group:${targetId}` : targetId, content, msgId || null, sentId, new Date().toISOString()).run();
   }
   return sentId;
 }
@@ -277,12 +278,19 @@ export async function handleWebhook(request, env) {
   if (payload.op === 1) return json({ op: 11 }); // 心跳 ACK
   if (payload.op !== 0) return json({ op: 12, d: 0 }); // 其他 op 直接确认
 
-  // op=0 事件：只存单聊消息，其余事件确认后忽略
-  if (payload.t === "C2C_MESSAGE_CREATE" && env.DB) {
+  // op=0 事件：存单聊与群消息（群@机器人 / 群消息），其余事件确认后忽略
+  const GROUP_EVENTS = ["GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE"];
+  if ((payload.t === "C2C_MESSAGE_CREATE" || GROUP_EVENTS.includes(payload.t)) && env.DB) {
     const d = payload.d || {};
-    const openid = d.author?.user_openid || "";
+    const isGroup = GROUP_EVENTS.includes(payload.t);
+    const groupOpenid = d.group_openid || d.group_id || "";
+    const authorId = d.author?.member_openid || d.author?.user_openid || d.author?.id || "";
+    // 群消息 openid 字段存 "group:<group_openid>" 前缀标识，兼容现有表结构
+    const openid = isGroup ? `group:${groupOpenid}` : (d.author?.user_openid || "");
+    // content 去掉 @ 占位（<@!id> / <@id>）并 trim
+    const content = String(d.content || "").replace(/<@!?[^>]+>/g, "").trim();
     const admins = (env.QQ_ADMIN_OPENIDS || "").split(",").map((s) => s.trim()).filter(Boolean);
-    if (!admins.length || admins.includes(openid)) {
+    if (openid && openid !== "group:" && (!admins.length || admins.includes(authorId) || admins.includes(openid))) {
       // message_id 主键 + INSERT OR IGNORE 实现去重（平台重投不重复入箱）
       await env.DB.prepare(
         `INSERT OR IGNORE INTO messages
@@ -292,7 +300,7 @@ export async function handleWebhook(request, env) {
         String(d.id || payload.id || ""),
         String(payload.id || ""),
         openid,
-        String(d.content || ""),
+        content,
         JSON.stringify(d.attachments || []),
         rawBody,
         new Date().toISOString()
@@ -333,6 +341,8 @@ export async function handleInbox(request, env) {
   const { results } = await env.DB.prepare(sql).bind(after, limit).all();
   const messages = (results || []).map((r) => ({
     ...r,
+    type: String(r.openid || "").startsWith("group:") ? "group" : "c2c",
+    group_openid: String(r.openid || "").startsWith("group:") ? String(r.openid).slice(6) : null,
     attachments: JSON.parse(r.attachments || "[]"),
   }));
   return json({ ok: true, messages, next_after: messages.length ? messages[messages.length - 1].rowid : after });
@@ -355,10 +365,13 @@ export async function handleReply(request, env) {
   if (!checkBridgeToken(request, env)) return json({ error: "unauthorized" }, 401);
   const body = await request.json().catch(() => ({}));
   const openid = String(body.openid || "");
+  const groupOpenid = String(body.group_openid || (openid.startsWith("group:") ? openid.slice(6) : ""));
   const content = String(body.content || "");
-  if (!openid || !content) return json({ error: "openid and content required" }, 400);
+  if ((!openid && !groupOpenid) || !content) return json({ error: "openid/group_openid and content required" }, 400);
   try {
-    const sentId = await sendC2C(env, openid, content, body.msg_id ? String(body.msg_id) : null);
+    const sentId = groupOpenid
+      ? await sendMessage(env, "group", groupOpenid, content, body.msg_id ? String(body.msg_id) : null)
+      : await sendMessage(env, "c2c", openid, content, body.msg_id ? String(body.msg_id) : null);
     return json({ ok: true, sent_id: sentId });
   } catch (e) {
     return json({ ok: false, error: String(e.message || e) }, 502);
