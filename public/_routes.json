@@ -1,0 +1,13 @@
+{
+  "exclude": [],
+  "include": [
+    "/",
+    "/webhook",
+    "/qq/webhook",
+    "/health",
+    "/inbox",
+    "/inbox/ack",
+    "/reply"
+  ],
+  "version": 1
+}
