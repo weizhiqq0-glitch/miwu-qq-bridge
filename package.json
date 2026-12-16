@@ -1,0 +1,1 @@
+{"description":"QQ official bot bridge for miwu (zero-dependency Node http)","engines":{"node":">=18"},"main":"server.js","name":"miwu-qq-bridge","private":true,"scripts":{"start":"node server.js","test":"node test/selftest.js"},"version":"1.0.0"}

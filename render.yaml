@@ -1,0 +1,22 @@
+# Render Blueprint：免费 Web Service
+# 部署：Render Dashboard -> New -> Blueprint，选含本文件的仓库；
+# 或 New -> Web Service 手动填：Runtime Node、Build Command 留空（无依赖）、
+# Start Command: node server.js、Health Check Path: /health
+services:
+  - type: web
+    name: miwu-qq-bridge
+    runtime: node
+    plan: free
+    buildCommand: "true"
+    startCommand: node server.js
+    healthCheckPath: /health
+    envVars:
+      - key: QQ_BOT_APPID
+        sync: false
+      - key: QQ_BOT_SECRET
+        sync: false
+      - key: BRIDGE_TOKEN
+        sync: false
+      # 可选：沙箱联调时填 https://sandbox.api.sgroup.qq.com
+      - key: QQ_API_BASE
+        sync: false
